@@ -18,7 +18,7 @@ local LFW = {}
 ns.LFW = LFW
 _G.LookingForWork = LFW
 
-LFW.VERSION = "1.7.0"
+LFW.VERSION = "1.8.0"
 LFW.PREFIX  = "|cffe6b422Looking For Work:|r "
 
 local T = C_TradeSkillUI
@@ -816,7 +816,7 @@ local DEFAULT_SETTINGS = {
     showOutside   = true,    -- include crafters outside the guild (collected data)
     showKnown     = true,    -- recipes the character I'm on knows
     showUnknown   = true,    -- ...and doesn't know
-    sortBy        = "name",  -- name, skill, price (to buy the recipe), craft (cost to craft), rarity, deprofit, vendorprofit
+    sortBy        = "name",  -- name, skill, price (to buy the recipe), craft (cost to craft), rarity, deprofit, vendorprofit, level
     groupByCategory = true,
     debug         = false,
 }

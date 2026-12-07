@@ -511,6 +511,11 @@ function LFW:SortValue(sortBy, key, e, quality)
     elseif sortBy == "rarity" then
         if type(quality) == "number" then return quality, nil end
         return nil
+    elseif sortBy == "level" then
+        -- the level needed to use or wear the item made (lowest first)
+        local level = ns.RecipeLevel and ns.RecipeLevel(e)
+        if level == nil then return nil end
+        return level, level <= 1 and "any" or ("Lv " .. level)
     elseif sortBy == "deprofit" or sortBy == "vendorprofit" then
         if not ns.DE then return nil end
         -- items that can't be disenchanted (or recipes that make no item): N/A,
@@ -1346,6 +1351,7 @@ local FILTER_COLUMNS = {
         { text = "Rarity", sort = "rarity" },
         { text = "Disenchant profit", sort = "deprofit" },
         { text = "Vendor profit", sort = "vendorprofit" },
+        { text = "Level to use", sort = "level" },
         { text = "Group by category", setting = "groupByCategory" },
         { separator = true },
         { text = "Expand all categories", action = function() LFW:SetAllCollapsed(false) end },
@@ -1360,6 +1366,7 @@ local FILTER_TIPS = {
     craft = "What the reagents cost (Auctionator). Recipes with unpriced reagents come last.",
     rarity = "The rarity of the item the recipe makes, best first.",
     deprofit = "The average value of disenchanting what the recipe makes (materials at auction prices, after the 5% cut), minus the cost of crafting it. Most profit first, losses at the bottom.",
+    level = "The level needed to use or wear the item the recipe makes. Lowest first; items anyone can use show \"any\". Recipes that make no item come last.",
     vendorprofit = "What a vendor pays for what the recipe makes, minus the cost of crafting it. Most profit first, losses at the bottom.",
 }
 

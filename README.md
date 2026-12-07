@@ -13,7 +13,7 @@ Looking For Work keeps a list of every recipe in every profession, including the
 - **Crafters outside your guild.** People who link their profession in Trade or other chat channels are remembered too.
 - **Crafting cost and profit.** With Auctionator installed, see what a recipe costs to make and what you'd earn selling it.
 - **What a recipe costs to buy.** See a recipe's auction house price and vendor price (including other currencies like badges and marks), and the skill needed to learn it.
-- **Filter and sort.** Show recipes you know or don't know, filter by the rarity of what they make, and sort by skill to learn, recipe price, cost to craft, rarity, disenchant profit or vendor profit.
+- **Filter and sort.** Show recipes you know or don't know, filter by the rarity of what they make, and sort by skill to learn, recipe price, cost to craft, rarity, disenchant profit, vendor profit or the level needed to use what a recipe makes.
 - **Minimap button** and a `/lfw` command to open it anywhere.
 
 ## Installation
@@ -78,7 +78,7 @@ To search every profession at once, type `/lfw find <text>`.
 - show only recipes with a crafter who's online now
 - include or hide crafters outside your guild
 - show or hide each rarity of the item a recipe makes: Common, Uncommon, Rare, Epic, Legendary, Poor, or recipes that make no item (most enchants)
-- **sort** by name, skill to learn, recipe price, cost to craft, rarity, **disenchant profit** or **vendor profit**. The value it's sorted by is shown on each row, and recipes without a value are listed last. The two profit sorts put the most profit at the top and losses at the bottom
+- **sort** by name, skill to learn, recipe price, cost to craft, rarity, **disenchant profit**, **vendor profit** or **level to use** (the level needed to use or wear what the recipe makes, lowest first; items anyone can use show "any"). The value it's sorted by is shown on each row, and recipes without a value are listed last. The two profit sorts put the most profit at the top and losses at the bottom
 - turn **Group by category** off to sort the whole profession as one list
 - open or fold every category
 
@@ -183,6 +183,9 @@ Update can be used once a minute.
 No. Everything is shared over your guild's addon channel only.
 
 ## Changes
+
+**1.8.0**
+- New sort: **Level to use**, the level needed to use or wear the item a recipe makes, lowest first.
 
 **1.7.0**
 - Updated for WoW Forever's current addon rules. Your saved data carries over.

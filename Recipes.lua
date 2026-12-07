@@ -68,6 +68,22 @@ function ns.RecipeQuality(e)
     return nil
 end
 
+-- The level needed to use or wear the item a recipe makes (C_Item.GetItemInfo's
+-- minimum level; 0 = anyone can use it). nil when the recipe makes no item or
+-- the item hasn't loaded yet (then it's asked for). Saved as e.ol, since an
+-- item's level requirement doesn't change.
+function ns.RecipeLevel(e)
+    if not e or not e.o then return nil end
+    if e.ol ~= nil then return e.ol end
+    local ok, name, _, _, _, minLevel = pcall(C_Item and C_Item.GetItemInfo, e.o)
+    if ok and name and type(minLevel) == "number" and not Secret(minLevel) then
+        e.ol = minLevel
+        return minLevel
+    end
+    ns.LoadItem(e.o, function() if LFW.RequestUIRefresh then LFW:RequestUIRefresh() end end)
+    return nil
+end
+
 -------------------------------------------------------------------------------
 -- Which item teaches which recipe
 -------------------------------------------------------------------------------
