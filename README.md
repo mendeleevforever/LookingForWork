@@ -173,6 +173,9 @@ They have the profession but don't use the addon. Ask them to link their profess
 **I don't see someone I saw in Trade chat.**
 They may play on a different ruleset or faction than your current character, or they linked a profession that isn't one of the twelve. Crafters outside your guild only appear once they've linked their profession.
 
+**A recipe shows the wrong reagent amounts after a patch or hotfix.**
+After logging in (or typing `/reload`), open that profession's window, or someone's link to it. Looking For Work reads the recipes again and shares the new amounts with guild mates who use the addon.
+
 **A recipe has no price or skill to learn.**
 Looking For Work hasn't seen the item that teaches it yet. Scan the auction house with Auctionator, visit a vendor that sells it, or hover the recipe item. Recipes taught only by trainers don't have one.
 
@@ -183,6 +186,9 @@ Update can be used once a minute.
 No. Everything is shared over your guild's addon channel only.
 
 ## Changes
+
+**1.8.1**
+- Fixed: reagent amounts changed by a hotfix weren't picked up, because each recipe was only read once. Recipes are now read again the first time a profession window is opened after each login or `/reload` (your own, or someone's profession link), a few at a time so the game doesn't stutter. The corrected amounts are shared with guild mates and replace their older copies.
 
 **1.8.0**
 - New sort: **Level to use**, the level needed to use or wear the item a recipe makes, lowest first.

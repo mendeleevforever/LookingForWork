@@ -18,7 +18,7 @@ local LFW = {}
 ns.LFW = LFW
 _G.LookingForWork = LFW
 
-LFW.VERSION = "1.8.0"
+LFW.VERSION = "1.8.1"
 LFW.PREFIX  = "|cffe6b422Looking For Work:|r "
 
 local T = C_TradeSkillUI
@@ -1323,28 +1323,60 @@ local function BuildCategoryOrder()
     return order
 end
 
+-- Server time (the same clock for everyone), for dating recipe details
+local function ServerNow()
+    local t = GetServerTime and GetServerTime()
+    if type(t) == "number" and not IsSecret(t) then return t end
+    return time()
+end
+ns.ServerNow = ServerNow
+
+-- What a recipe needs and makes, as one string, to tell when it changed
+local function DetailsSig(e)
+    return table.concat({ ns.EncodeReagents(e.r) or "", e.o or "", e.q or "", e.qmin or "", e.qmax or "" }, "|")
+end
+ns.DetailsSig = DetailsSig
+
+-- Recipes whose details were read this session. Hotfixes can change
+-- reagents, so every recipe is read again once per login (or /reload): the
+-- first time its profession window opens. The reading is spread over several
+-- frames (see the queue below), so opening a big profession doesn't stutter.
+local detailsRead = {}
+local detailQueue, detailHead, detailQueued = {}, 1, {}
+local detailChanges, detailFilled = {}, 0
+local detailTicker
+local DETAILS_PER_FRAME = 40
+
 local function ReadRecipeDetails(recipeID, entry)
     local got = false
     -- Reagents (basic, required slots) and the item it makes
     if T.GetRecipeSchematic then
         local s = SafeCall(T.GetRecipeSchematic, recipeID, false)
         if type(s) == "table" and type(s.reagentSlotSchematics) == "table" then
-            got = true
             local basic = Enum and Enum.CraftingReagentType and Enum.CraftingReagentType.Basic
             local list = {}
             for _, slot in ipairs(s.reagentSlotSchematics or {}) do
                 local isBasic = (basic == nil or slot.reagentType == nil or slot.reagentType == basic)
                 if isBasic and slot.required ~= false and type(slot.reagents) == "table" and slot.reagents[1] then
                     local itemID = slot.reagents[1].itemID
-                    if itemID then list[#list + 1] = { itemID, slot.quantityRequired or 1 } end
+                    local qty = slot.quantityRequired or 1
+                    if itemID and not IsSecret(itemID) and not IsSecret(qty) then list[#list + 1] = { itemID, qty } end
                 end
             end
-            entry.r = #list > 0 and list or nil
-            if s.outputItemID and s.outputItemID > 0 then entry.o = s.outputItemID end
-            if s.quantityMax and s.quantityMax > 1 then
-                entry.qmin, entry.qmax = s.quantityMin, s.quantityMax
-            elseif s.quantityMin and s.quantityMin > 1 then
-                entry.qmin, entry.qmax = s.quantityMin, s.quantityMin
+            -- a read with no reagents for a recipe that had some is treated as
+            -- not loaded yet, so it can't wipe good reagents (and spread that)
+            if #list > 0 or not entry.r then
+                got = true
+                entry.r = #list > 0 and list or nil
+                if s.outputItemID and s.outputItemID > 0 then entry.o = s.outputItemID end
+                -- how many it makes (cleared again if a hotfix brings it back to 1)
+                if s.quantityMax and s.quantityMax > 1 then
+                    entry.qmin, entry.qmax = s.quantityMin, s.quantityMax
+                elseif s.quantityMin and s.quantityMin > 1 then
+                    entry.qmin, entry.qmax = s.quantityMin, s.quantityMin
+                else
+                    entry.qmin, entry.qmax = nil, nil
+                end
             end
         end
     end
@@ -1365,6 +1397,83 @@ local function ReadRecipeDetails(recipeID, entry)
     end
     if got then entry.full = true end
     return got
+end
+
+-- When the queue is empty: record what changed, and share it
+local function FinishDetails(self)
+    local changedAny = false
+    for key, n in pairs(detailChanges) do
+        local cat = self.db.catalog[key]
+        if cat and n > 0 then
+            changedAny = true
+            cat.rev = (cat.rev or 0) + 1
+            -- the list's details version: when reagents last changed, so guild
+            -- mates with older details ask for the new ones (Comm.lua)
+            cat.dv = ServerNow()
+            self:Debug(("%s: %d recipes have changed reagents or results."):format(ns.ProfName(key), n))
+        end
+    end
+    wipe(detailChanges)
+    local filled = detailFilled > 0
+    detailFilled = 0
+    if changedAny then
+        -- counts as a change of my data, so it's shared (even when it was read
+        -- from someone else's profession link)
+        local me = self:GetMe()
+        if me then self:BumpRecord(me) else self:DataChanged(false) end
+    elseif filled then
+        self:DataChanged(false)      -- reagents now known: refresh the window
+    end
+end
+
+-- Read up to DETAILS_PER_FRAME queued recipes; called once a frame while
+-- there's work
+local function ReadDetailBatch(self)
+    local done = 0
+    while done < DETAILS_PER_FRAME do
+        local item = detailQueue[detailHead]
+        if not item then break end
+        detailQueue[detailHead] = nil
+        detailHead = detailHead + 1
+        detailQueued[item.id] = nil
+        local cat = self.db.catalog[item.key]
+        local entry = cat and cat.recipes[item.id]
+        if entry and not detailsRead[item.id] then
+            local hadDetails = entry.full and (entry.r or entry.o) and true or false
+            local before = hadDetails and DetailsSig(entry)
+            -- a read that fails (data not loaded yet) is tried again on the
+            -- next scan
+            if ReadRecipeDetails(item.id, entry) then
+                detailsRead[item.id] = true
+                entry.dt = ServerNow()          -- when the game last confirmed them
+                if not hadDetails then
+                    detailFilled = detailFilled + 1
+                elseif DetailsSig(entry) ~= before then
+                    detailChanges[item.key] = (detailChanges[item.key] or 0) + 1
+                    if ns.tipCache then ns.tipCache[item.id] = nil end   -- search text uses reagent names
+                end
+            end
+        end
+        done = done + 1
+    end
+    if not detailQueue[detailHead] then
+        if detailTicker then detailTicker:Cancel() end
+        detailTicker = nil
+        wipe(detailQueue)
+        detailHead = 1
+        FinishDetails(self)
+    end
+end
+
+function LFW:QueueRecipeDetails(key, id)
+    if detailsRead[id] or detailQueued[id] then return end
+    detailQueued[id] = true
+    detailQueue[#detailQueue + 1] = { key = key, id = id }
+end
+
+function LFW:StartDetailReading()
+    if detailTicker or not detailQueue[detailHead] then return end
+    detailTicker = C_Timer.NewTicker(0.01, function() ReadDetailBatch(LFW) end)
 end
 
 local function ResolveOpenProfession()
@@ -1429,7 +1538,7 @@ function LFW:ScanOpenTradeSkill()
     local cat = self:GetCatalog(prof.key)
     local catOrder = BuildCategoryOrder()
     local catNames = {}
-    local added, upgraded, known, budget = 0, 0, {}, 0
+    local added, upgraded, known = 0, 0, {}
 
     for _, id in ipairs(ids) do
         local info = SafeCall(T.GetRecipeInfo, id)
@@ -1465,17 +1574,14 @@ function LFW:ScanOpenTradeSkill()
                 local st = SafeCall(T.GetRecipeSourceText, id)
                 entry.st = (type(st) == "string" and st ~= "" and not (issecretvalue and issecretvalue(st))) and st:sub(1, 400) or false
             end
-            -- Reagents etc. are read once per recipe (the list update event fires often)
-            -- (entry.full == 1 means the details came from a guild member; read our own)
-            if entry.full ~= true and budget < 2000 then
-                ReadRecipeDetails(id, entry)
-                budget = budget + 1
-            end
+            -- Reagents etc.: read once per session, a few at a time (see above)
+            self:QueueRecipeDetails(prof.key, id)
             if info.learned then known[id] = true end
         end
     end
     if added > 0 or upgraded > 0 then cat.rev = (cat.rev or 0) + 1 end
     if not isLinked then cat.scanned = time() end
+    self:StartDetailReading()
 
     local lvl, max = Levels(base, child)
     if isLinked then

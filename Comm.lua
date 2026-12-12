@@ -29,6 +29,11 @@ local addonName, ns = ...
 --                 Q carries the number I have from each collector. Receivers
 --                 keep an entry only if it's newer than what they have, so old
 --                 data never replaces new data. Always compressed.
+--   (Since 1.8.1, Q and D also carry cv = the details version of each of my
+--   recipe lists: when its reagents or results last changed, e.g. after a
+--   hotfix. A member whose list is older asks for the newer one, and each
+--   recipe in C says when its details were read, so newer details replace
+--   older ones but never the other way round.)
 --   R  request    "please send your Tailoring recipe list" to one member. Sent
 --                 automatically when their data arrives (D carries the size of
 --                 the sender's recipe lists) and my list for that profession is
@@ -221,7 +226,7 @@ function LFW:BroadcastMyData(only)
     for i = 1, #chars, MAX_CHARS_PER_MSG do
         local slice = {}
         for j = i, math.min(i + MAX_CHARS_PER_MSG - 1, #chars) do slice[#slice + 1] = chars[j] end
-        self:SendGuild({ t = "D", ch = slice, c = self:CatalogCounts() }, "NORMAL", "D" .. i)
+        self:SendGuild({ t = "D", ch = slice, c = self:CatalogCounts(), cv = self:CatalogVersions() }, "NORMAL", "D" .. i)
     end
     if #chars > 0 then self:Debug(("Shared data for %d character(s)."):format(#chars)) end
     return #chars
@@ -288,7 +293,8 @@ function LFW:RequestUpdate()
     for obs, rev in pairs(self.db.sync.collectSeen) do
         if nx < 100 then x[obs], nx = rev, nx + 1 end
     end
-    self:SendGuild({ t = "Q", h = have, c = self:CatalogCounts(), z = self:CanCompress() and 1 or nil, x = x },
+    self:SendGuild({ t = "Q", h = have, c = self:CatalogCounts(), cv = self:CatalogVersions(),
+        z = self:CanCompress() and 1 or nil, x = x },
         "NORMAL", "Q")
     self.db.sync.lastQuery = time()
     self.queryState = { time = time(), replies = {} }
@@ -321,18 +327,41 @@ function LFW:CatalogCounts()
     return counts
 end
 
--- A list of this size (or bigger) went out recently, so mine adds nothing yet.
--- A list that has grown since it was last sent is never held back.
-function LFW:CatalogRecentlySent(key, size)
-    local r = self.recentCatalogs[key]
-    return r and time() - r.t < CATALOG_QUIET and (size or self:CatalogScore(key)) <= r.n
+-- The details version of each of my recipe lists (when its reagents or
+-- results last changed; server time). 0 = never changed.
+function LFW:CatalogVersions()
+    local out = {}
+    for _, p in ipairs(ns.PROFESSIONS) do
+        local cat = self.db.catalog[p.key]
+        if cat and tonumber(cat.dv) and cat.dv > 0 then out[p.key] = cat.dv end
+    end
+    return out
 end
 
-function LFW:NoteCatalogSent(key, size)
-    size = tonumber(size) or 0
+function LFW:CatalogVersion(key)
+    local cat = self.db.catalog[key]
+    return cat and tonumber(cat.dv) or 0
+end
+
+-- A list this size (or bigger) with details this new (or newer) went out
+-- recently, so mine adds nothing yet. A list that grew, or has newer details,
+-- is never held back.
+function LFW:CatalogRecentlySent(key, size, version)
     local r = self.recentCatalogs[key]
-    if r and time() - r.t < CATALOG_QUIET and r.n > size then size = r.n end
-    self.recentCatalogs[key] = { t = time(), n = size }
+    if not r or time() - r.t >= CATALOG_QUIET then return false end
+    size = size or self:CatalogScore(key)
+    version = version or self:CatalogVersion(key)
+    return size <= r.n and version <= (r.v or 0)
+end
+
+function LFW:NoteCatalogSent(key, size, version)
+    size, version = tonumber(size) or 0, tonumber(version) or 0
+    local r = self.recentCatalogs[key]
+    if r and time() - r.t < CATALOG_QUIET then
+        if r.n > size then size = r.n end
+        if (r.v or 0) > version then version = r.v end
+    end
+    self.recentCatalogs[key] = { t = time(), n = size, v = version }
 end
 
 -- targeted: answering a request addressed to me (shorter wait)
@@ -354,34 +383,39 @@ function LFW:ScheduleCatalog(key, targeted, readsCompressed)
     }
 end
 
-function LFW:CancelCatalog(key, theirCount)
+-- Someone else is sending this list: mine stays home if theirs is as big and
+-- as new as mine
+function LFW:CancelCatalog(key, theirCount, theirVersion)
     local p = self.pendingCatalogs[key]
-    if p and (tonumber(theirCount) or 0) >= self:CatalogScore(key) then
+    if p and (tonumber(theirCount) or 0) >= self:CatalogScore(key)
+        and (tonumber(theirVersion) or 0) >= self:CatalogVersion(key) then
         p.timer:Cancel()
         self.pendingCatalogs[key] = nil
     end
 end
 
 -- A recipe list for this profession is on its way (or was just sent): no need to ask
--- size: how big the list on its way is (nil: drop regardless)
-function LFW:DropCatalogRequest(key, size)
+-- size, version: how big and how new the list on its way is (nil: drop regardless)
+function LFW:DropCatalogRequest(key, size, version)
     local req = self.pendingRequests[key]
-    if req and (size == nil or (tonumber(size) or 0) >= req.n) then
+    if req and (size == nil or ((tonumber(size) or 0) >= req.n and (tonumber(version) or 0) >= (req.v or 0))) then
         self.pendingRequests[key] = nil
     end
 end
 
--- Ask a member for a recipe list if theirs is bigger than mine, unless that
--- list is already on its way or I asked for a list this size recently.
-function LFW:WantCatalog(key, theirSize, from, missingKnown)
-    theirSize = tonumber(theirSize) or 0
+-- Ask a member for a recipe list if theirs is bigger than mine or has newer
+-- details, unless that list is already on its way or I asked for one like it
+-- recently.
+function LFW:WantCatalog(key, theirSize, from, missingKnown, theirVersion)
+    theirSize, theirVersion = tonumber(theirSize) or 0, tonumber(theirVersion) or 0
     local mine = self:CatalogScore(key)
-    if theirSize <= mine and not missingKnown then return end
+    local newer = theirVersion > self:CatalogVersion(key)
+    if theirSize <= mine and not missingKnown and not newer then return end
     if self.pendingRequests[key] then return end
-    if theirSize > 0 and self:CatalogRecentlySent(key, theirSize) then return end
+    if (theirSize > 0 or newer) and self:CatalogRecentlySent(key, theirSize, theirVersion) then return end
     local r = self.lastRequested[key]
-    if r and time() - r.t < REQUEST_RETRY and theirSize <= r.n then return end
-    self.pendingRequests[key] = { from = from, n = theirSize }
+    if r and time() - r.t < REQUEST_RETRY and theirSize <= r.n and theirVersion <= (r.v or 0) then return end
+    self.pendingRequests[key] = { from = from, n = theirSize, v = theirVersion }
     if not self.requestTimer then
         local delay = REQUEST_DELAY_MIN + math.random() * (REQUEST_DELAY_MAX - REQUEST_DELAY_MIN)
         self.requestTimer = C_Timer.NewTimer(delay, function()
@@ -392,10 +426,12 @@ function LFW:WantCatalog(key, theirSize, from, missingKnown)
 end
 
 -- Data arrived from a member: ask them for any recipe list I'm missing.
--- theirCounts: the sender's recipe list sizes (nil from older versions)
-function LFW:CheckMissingCatalogs(chars, theirCounts, from)
+-- theirCounts: the sender's recipe list sizes (nil from versions before 1.3.0)
+-- theirVersions: their lists' details versions (nil from versions before 1.8.1)
+function LFW:CheckMissingCatalogs(chars, theirCounts, from, theirVersions)
     if type(from) ~= "string" or #from > 64 then return end
     theirCounts = type(theirCounts) == "table" and theirCounts or {}
+    local versions = type(theirVersions) == "table" and theirVersions or {}
     for _, rec in ipairs(chars) do
         for key, prof in pairs(rec.profs) do
             -- recipes they know that my list lacks, or only has as a placeholder
@@ -408,7 +444,23 @@ function LFW:CheckMissingCatalogs(chars, theirCounts, from)
                     if not recipes[id] or not recipes[id].c then missing = true; break end
                 end
             end
-            self:WantCatalog(key, theirCounts[key], from, missing)
+            self:WantCatalog(key, theirCounts[key], from, missing, versions[key])
+        end
+    end
+    -- lists with newer details, even for professions they don't have
+    -- (read from someone's profession link)
+    for key, v in pairs(versions) do
+        if ns.PROF_BY_KEY[key] and (tonumber(v) or 0) > self:CatalogVersion(key) then
+            self:WantCatalog(key, theirCounts[key], from, false, v)
+        end
+    end
+    -- theirs is older than mine: send mine (only to versions that understand it)
+    if type(theirVersions) == "table" and not self.db.settings.ignoreQueries then
+        for _, p in ipairs(ns.PROFESSIONS) do
+            local mineV = self:CatalogVersion(p.key)
+            if mineV > 0 and mineV > (tonumber(versions[p.key]) or 0) and self:CatalogScore(p.key) > 0 then
+                self:ScheduleCatalog(p.key, false, true)
+            end
         end
     end
 end
@@ -418,7 +470,7 @@ function LFW:SendCatalogRequests()
     for key, req in pairs(self.pendingRequests) do
         byMember[req.from] = byMember[req.from] or {}
         table.insert(byMember[req.from], key)
-        self.lastRequested[key] = { t = time(), n = req.n }
+        self.lastRequested[key] = { t = time(), n = req.n, v = req.v }
     end
     wipe(self.pendingRequests)
     for member, keys in pairs(byMember) do
@@ -458,6 +510,7 @@ local function EntryString(id, e, catIndex)
         e.full and "1" or "0",      -- "0": only a name (recipe learned, window not opened yet)
         e.ri and ns.ToB36(e.ri) or "",            -- the item that teaches it
         type(e.rs) == "number" and e.rs or "",    -- skill to learn it
+        type(e.dt) == "number" and e.dt or "",    -- when its details were read (server time)
     }
     return table.concat(fields, ";")
 end
@@ -471,8 +524,9 @@ function LFW:SendCatalog(key)
     local count = self:CatalogScore(key)
     if not cat or count == 0 then return end
 
-    self:SendGuild({ t = "I", p = key, n = count }, "NORMAL", "I" .. key)
-    self:NoteCatalogSent(key, count)
+    local version = self:CatalogVersion(key)
+    self:SendGuild({ t = "I", p = key, n = count, v = version > 0 and version or nil }, "NORMAL", "I" .. key)
+    self:NoteCatalogSent(key, count, version)
 
     local ids = {}
     for id in pairs(cat.recipes) do ids[#ids + 1] = id end
@@ -495,7 +549,8 @@ function LFW:SendCatalog(key)
             end
             entries[#entries + 1] = EntryString(id, e, ci)
         end
-        self:SendGuild({ t = "C", p = key, n = count, cats = cats, e = entries }, "BULK", "C" .. key .. i, compress)
+        self:SendGuild({ t = "C", p = key, n = count, v = version > 0 and version or nil, cats = cats, e = entries },
+            "BULK", "C" .. key .. i, compress)
     end
     self:Debug(("Sent the %s recipe list (%d recipes%s)."):format(ns.ProfName(key), count, compress and ", compressed" or ""))
 end
@@ -508,9 +563,12 @@ function LFW:HandleQuery(msg)
     if self.db.settings.ignoreQueries then
         -- not answering, but I can still ask the asker for lists better than mine
         local theirs = type(msg.c) == "table" and msg.c or {}
+        local theirV = type(msg.cv) == "table" and msg.cv or {}
         for _, p in ipairs(ns.PROFESSIONS) do
-            local their = tonumber(theirs[p.key]) or 0
-            if their > self:CatalogScore(p.key) then self:WantCatalog(p.key, their, msg.from) end
+            local their, v = tonumber(theirs[p.key]) or 0, tonumber(theirV[p.key]) or 0
+            if their > self:CatalogScore(p.key) or v > self:CatalogVersion(p.key) then
+                self:WantCatalog(p.key, their, msg.from, false, v)
+            end
         end
         return
     end
@@ -541,11 +599,16 @@ function LFW:HandleQuery(msg)
     end
 
     local theirs = type(msg.c) == "table" and msg.c or {}
+    local knowsVersions = type(msg.cv) == "table"      -- 1.8.1 or later
+    local theirV = knowsVersions and msg.cv or {}
     for _, p in ipairs(ns.PROFESSIONS) do
         local mine, their = self:CatalogScore(p.key), tonumber(theirs[p.key]) or 0
-        if mine > 0 and mine > their then self:ScheduleCatalog(p.key, false, msg.z == 1) end
-        -- the asker has a better list than mine: ask them for it
-        if their > mine then self:WantCatalog(p.key, their, msg.from) end
+        local mineV, v = self:CatalogVersion(p.key), tonumber(theirV[p.key]) or 0
+        if mine > 0 and (mine > their or (knowsVersions and mineV > v)) then
+            self:ScheduleCatalog(p.key, false, msg.z == 1)
+        end
+        -- the asker has a bigger list, or newer details: ask them for it
+        if their > mine or v > mineV then self:WantCatalog(p.key, their, msg.from, false, v) end
     end
 end
 
@@ -590,18 +653,20 @@ function LFW:HandleData(msg)
         end
     end
     if changed then self:DataChanged(false) end
-    if #received > 0 then self:CheckMissingCatalogs(received, msg.c, msg.from) end
+    if #received > 0 then self:CheckMissingCatalogs(received, msg.c, msg.from, msg.cv) end
 end
 
 -- compressed: arrived as one compressed message, so it may hold the whole list
 function LFW:HandleCatalog(msg, sender, compressed)
     local key = msg.p
     if not ns.PROF_BY_KEY[key] or type(msg.e) ~= "table" then return end
-    self:CancelCatalog(key, msg.n)
-    self:DropCatalogRequest(key, msg.n)
-    self:NoteCatalogSent(key, msg.n)
+    self:CancelCatalog(key, msg.n, msg.v)
+    self:DropCatalogRequest(key, msg.n, msg.v)
+    self:NoteCatalogSent(key, msg.n, msg.v)
 
     local cat = self:GetCatalog(key)
+    local now = ns.ServerNow()
+    local changed, newestChange = 0, 0
     local catNames = {}
     if type(msg.cats) == "table" then
         for i, s in ipairs(msg.cats) do
@@ -649,18 +714,40 @@ function LFW:HandleCatalog(msg, sender, compressed)
                 if f[10] == "1" then detailed = true
                 elseif f[10] == "0" then detailed = false
                 else detailed = (f[3] or "") ~= "" or (f[4] or "") ~= "" or (f[5] or "") ~= "" end
-                if detailed and e.full ~= true and (not e.full or (not e.r and not e.o)) then
+                -- Their details replace mine when they were read more recently
+                -- (e.g. after a hotfix changed the reagents), or when I don't
+                -- have any yet. Entries from versions before 1.8.1 carry no
+                -- date, so they only fill in missing details.
+                local dt = ClampNum(f[13], 1, now)
+                local missingMine = e.full ~= true and (not e.full or (not e.r and not e.o))
+                local newer = dt and dt > (tonumber(e.dt) or 0)
+                if detailed and (missingMine or newer) then
+                    local hadDetails = e.full and (e.r or e.o) and true or false
+                    local before = hadDetails and ns.DetailsSig(e)
                     e.r = ns.DecodeReagents(f[4])
                     local out = tonumber(f[5] or "", 36)
                     e.o = (out and out > 0) and out or nil
                     e.q = CleanText(f[6], 80)
                     e.qmin, e.qmax = ClampNum(f[7], 1, 1000), ClampNum(f[8], 1, 1000)
-                    e.full = 1          -- details came from a guild member
+                    e.full = e.full or 1     -- details came from a guild member
+                    if dt then e.dt = dt end
+                    if hadDetails and ns.DetailsSig(e) ~= before then
+                        changed = changed + 1
+                        if dt and dt > newestChange then newestChange = dt end
+                        if ns.tipCache then ns.tipCache[id] = nil end
+                    end
                 end
             end
         end
     end
-    if added > 0 then cat.rev = (cat.rev or 0) + 1 end
+    if added > 0 or changed > 0 then cat.rev = (cat.rev or 0) + 1 end
+    -- my list now has these details: take on their version (never a newer one
+    -- than what was received, so versions settle instead of bouncing around)
+    local v = math.max(ClampNum(msg.v, 0, now) or 0, newestChange)
+    if v > (tonumber(cat.dv) or 0) then cat.dv = v end
+    if changed > 0 then
+        self:Debug(("%s: %d recipes got newer reagents from a guild mate."):format(ns.ProfName(key), changed))
+    end
     self:DataChanged(false)      -- new recipes, categories, icons or reagents
 end
 
@@ -858,9 +945,9 @@ function LFW:OnCommReceived(prefix, data, distribution, sender)
         or nil
     if msg.t == "I" then
         if ns.PROF_BY_KEY[msg.p] then
-            self:CancelCatalog(msg.p, msg.n)
-            self:DropCatalogRequest(msg.p, msg.n)
-            self:NoteCatalogSent(msg.p, msg.n)
+            self:CancelCatalog(msg.p, msg.n, msg.v)
+            self:DropCatalogRequest(msg.p, msg.n, msg.v)
+            self:NoteCatalogSent(msg.p, msg.n, msg.v)
         end
         return
     end
